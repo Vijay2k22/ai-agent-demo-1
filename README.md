@@ -1,7 +1,7 @@
 # 6F AI Agent Demo
 
 Browser → public Application Load Balancer → two EC2 web servers.
-GitHub Actions → Systems Manager → a third EC2 that runs the AI diagnosis on demand using Amazon Bedrock Nova Lite.
+GitHub Actions → Systems Manager → a third EC2 that runs Ollama in Docker with qwen2.5:1.5b.
 All AWS instances run in N. Virginia (us-east-1).
 
 ## Set up once
@@ -11,12 +11,16 @@ All AWS instances run in N. Virginia (us-east-1).
    Use an existing GitHub OIDC role trusted for repo:OWNER/REPO:ref:refs/heads/main.
    The role needs CloudFormation stack management, EC2/ELB provisioning, IAM role and instance profile management with PassRole, SSM parameter read and Run Command, and target health read.
    In GitHub **Settings → Secrets and variables → Actions → Variables**, add AWS_ROLE_ARN, VPC_ID, SUBNET_A, and SUBNET_B.
-   Confirm your AWS account permits Amazon Bedrock Nova Lite (amazon.nova-lite-v1:0) in us-east-1.
+   The agent subnet needs outbound HTTPS access to download Docker packages, the image and the model.
 3. In **Settings → Environments**, create repair-approval. Add a required reviewer and add an environment secret APPROVED_REPAIR with value enabled.
    Use a lab main branch that accepts direct pushes from the workflow token. For a solo demo, leave Prevent self-review off.
-4. Push these files to main. Under **Actions**, run **1 - Create AWS** on main. It creates the stack and starts **2 - Deploy**.
+4. Push these files to main. Under **Actions**, run **1 - Create AWS** on main. It creates the stack, installs Docker on the agent, starts Ollama, downloads the model and starts **2 - Deploy**.
    Open the successful deployment's summary and click **Open the demo** to see Version - 1.
    If the initial push also started a deployment before the stack existed, use the deployment launched by the create workflow.
+
+The agent uses a t3.medium with a 20 GiB root disk. The initial Docker image and model download can take a few minutes.
+Ollama runs locally on the agent and has no published port. GitHub reaches it through Systems Manager.
+If upgrading the previous ZIP, replace the files and rerun **1 - Create AWS** on main.
 
 ## Deploy Version - 2
 
@@ -34,7 +38,7 @@ Merge these changes one at a time and let each repair finish before trying the n
 | Environment mismatch | Change the ENVIRONMENT line to **ENVIRONMENT = "qa"** | Restore **ENVIRONMENT = "demo"** |
 
 1. **2 - Deploy** fails validation and highlights the error before touching either server.
-2. **3 - AI Repair** shows the proposed diff and the Bedrock explanation in its run summary.
+2. **3 - AI Repair** shows the proposed diff and the Ollama explanation in its run summary.
 3. Click **Review deployments → repair-approval → Approve and deploy**.
    The workflow commits the approved patch to main and immediately dispatches **2 - Deploy**.
 4. **Verify deployment success** waits for the new deployment to finish and links to its result.
@@ -45,4 +49,4 @@ A newer commit on main invalidates older approvals. A failed recovery deployment
 ## Clean up
 
 Run **4 - Delete AWS** on main and enter delete. This removes the CloudFormation stack.
-The existing VPC, subnets and GitHub OIDC role remain. The three EC2 instances, public IPv4 addresses, ALB and Bedrock usage can incur charges.
+The existing VPC, subnets and GitHub OIDC role remain. The three EC2 instances, public IPv4 addresses and ALB can incur charges.
