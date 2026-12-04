@@ -1,5 +1,6 @@
 name: 2 - Deploy
 run-name: ${{ inputs.recovery || format('Deploy {0}', github.sha) }}
+
 on:
   push:
     branches: [main]
@@ -9,10 +10,13 @@ on:
       recovery:
         description: Recovery run identifier
         type: string
+
 permissions:
   contents: read
   id-token: write
+
 concurrency: sixf-aws
+
 jobs:
   deploy:
     if: github.ref == 'refs/heads/main'
@@ -21,16 +25,28 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+
+      - name: Validate deployment environment
+        env:
+          DEPLOY_ENV: ${{ vars.DEPLOY_ENV }}
+        run: |
+          if [[ "$DEPLOY_ENV" != "demo" ]]; then
+            echo "::error::DEPLOY_ENV must be 'demo'. Check the GitHub repository variable."
+            exit 1
+          fi
+
       - name: Validate application
         run: |
           if ! python3 agent/repair.py render app/site.py "$GITHUB_SHA" > /tmp/index.html; then
             echo '::error file=app/site.py::Deployment failed during application validation. See the traceback above.'
             exit 1
           fi
+
       - uses: aws-actions/configure-aws-credentials@v4
         with:
           role-to-assume: ${{ vars.AWS_ROLE_ARN }}
           aws-region: us-east-1
+
       - name: Deploy to both web servers
         run: |
           aws cloudformation describe-stacks --stack-name sixf-ai-demo \
@@ -48,6 +64,7 @@ jobs:
             echo "Updating $server"
             bash agent/ssm.sh "$(output "$server")" "$command"
           done
+
       - name: Verify deployment success
         run: |
           target_group=$(jq -er '.[] | select(.OutputKey == "Targets") | .OutputValue' /tmp/stack.json)
