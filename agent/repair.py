@@ -1,6 +1,5 @@
 import ast
 import html
-import json
 import re
 import subprocess
 import sys
@@ -43,14 +42,10 @@ def diagnose(issue):
         "missing_quote": 'The VERSION string lacks its closing double quote. Add that quote.',
         "environment_mismatch": 'The ENVIRONMENT is "qa" and the deployment requires "demo". Restore "demo".',
     }
-    message = [{"role": "user", "content": [{"text": (
-        f"Explain in two short sentences why this deployment failed and how to fix it. {fixes[issue]}"
-    )}]}]
+    prompt = f"Explain in two short sentences why this deployment failed and how to fix it. {fixes[issue]}"
     result = subprocess.check_output([
-        "aws", "bedrock-runtime", "converse", "--region", "us-east-1",
-        "--model-id", "amazon.nova-lite-v1:0", "--messages", json.dumps(message),
-        "--query", "output.message.content[0].text", "--output", "text",
-    ], text=True)
+        "docker", "exec", "ollama", "ollama", "run", "qwen2.5:1.5b", prompt,
+    ], text=True, timeout=150)
     print(result.strip())
 
 
