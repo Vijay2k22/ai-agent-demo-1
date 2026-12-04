@@ -1,0 +1,31 @@
+name: 1 - Create AWS
+on: workflow_dispatch
+permissions:
+  id-token: write
+  actions: write
+concurrency: sixf-aws
+jobs:
+  create:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
+          aws-region: us-east-1
+      - name: Create EC2 instances and load balancer
+        env:
+          VPC: ${{ vars.VPC_ID }}
+          SUBNET_A: ${{ vars.SUBNET_A }}
+          SUBNET_B: ${{ vars.SUBNET_B }}
+        run: |
+          aws cloudformation deploy --stack-name sixf-ai-demo --template-file stack.yml \
+            --capabilities CAPABILITY_IAM --no-fail-on-empty-changeset \
+            --parameter-overrides Vpc="$VPC" SubnetA="$SUBNET_A" SubnetB="$SUBNET_B"
+      - name: Start first deployment
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run 02-deploy.yml --ref main

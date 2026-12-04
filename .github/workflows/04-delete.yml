@@ -1,0 +1,24 @@
+name: 4 - Delete AWS
+on:
+  workflow_dispatch:
+    inputs:
+      confirm:
+        description: Type delete to remove the demo stack
+        required: true
+        type: string
+permissions:
+  id-token: write
+concurrency: sixf-aws
+jobs:
+  delete:
+    if: github.ref == 'refs/heads/main' && inputs.confirm == 'delete'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
+          aws-region: us-east-1
+      - name: Delete demo AWS resources
+        run: |
+          aws cloudformation delete-stack --stack-name sixf-ai-demo
+          aws cloudformation wait stack-delete-complete --stack-name sixf-ai-demo

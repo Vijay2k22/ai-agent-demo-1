@@ -1,0 +1,59 @@
+name: 2 - Deploy
+run-name: ${{ inputs.recovery || format('Deploy {0}', github.sha) }}
+on:
+  push:
+    branches: [main]
+    paths: ['app/**']
+  workflow_dispatch:
+    inputs:
+      recovery:
+        description: Recovery run identifier
+        type: string
+permissions:
+  contents: read
+  id-token: write
+concurrency: sixf-aws
+jobs:
+  deploy:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Validate application
+        run: |
+          if ! python3 agent/repair.py render app/site.py "$GITHUB_SHA" > /tmp/index.html; then
+            echo '::error file=app/site.py::Deployment failed during application validation. See the traceback above.'
+            exit 1
+          fi
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
+          aws-region: us-east-1
+      - name: Deploy to both web servers
+        run: |
+          aws cloudformation describe-stacks --stack-name sixf-ai-demo \
+            --query 'Stacks[0].Outputs' > /tmp/stack.json
+          output() { jq -er --arg key "$1" '.[] | select(.OutputKey == $key) | .OutputValue' /tmp/stack.json; }
+          page=$(base64 -w0 /tmp/index.html)
+          command="set -eu; rpm -q httpd >/dev/null || dnf -y -q install httpd
+          printf '%s' '$page' | base64 -d > /var/www/html/index.new
+          chmod 644 /var/www/html/index.new
+          mv /var/www/html/index.new /var/www/html/index.html
+          restorecon /var/www/html/index.html
+          systemctl enable --now httpd
+          curl -fsS http://localhost/ | grep -F '$GITHUB_SHA'"
+          for server in WebA WebB; do
+            echo "Updating $server"
+            bash agent/ssm.sh "$(output "$server")" "$command"
+          done
+      - name: Verify deployment success
+        run: |
+          target_group=$(jq -er '.[] | select(.OutputKey == "Targets") | .OutputValue' /tmp/stack.json)
+          aws elbv2 wait target-in-service --target-group-arn "$target_group"
+          url=$(jq -er '.[] | select(.OutputKey == "Url") | .OutputValue' /tmp/stack.json)
+          curl -fsS --retry 5 "$url" | tee /tmp/live.html
+          grep -Fq "<!-- $GITHUB_SHA -->" /tmp/live.html
+          printf '## Deployment success\n\n[Open the demo](%s)\n\n' "$url" >> "$GITHUB_STEP_SUMMARY"
+          sed -n 's/.*<h2>\(.*\)<\/h2>.*/Current page version: \1/p' /tmp/live.html >> "$GITHUB_STEP_SUMMARY"

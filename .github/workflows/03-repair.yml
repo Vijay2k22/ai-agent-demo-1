@@ -1,0 +1,98 @@
+name: 3 - AI Repair
+on:
+  workflow_run:
+    workflows: ['2 - Deploy']
+    types: [completed]
+    branches: [main]
+permissions: {contents: read}
+jobs:
+  analyze:
+    name: Deployment failed / Analyzing the error
+    if: >-
+      github.event.workflow_run.conclusion == 'failure' &&
+      github.event.workflow_run.head_repository.full_name == github.repository &&
+      !startsWith(github.event.workflow_run.display_title, 'Recovery ')
+    runs-on: ubuntu-latest
+    permissions: {id-token: write, contents: read}
+    outputs:
+      file: ${{ steps.plan.outputs.file }}
+    steps:
+      - uses: actions/checkout@v4
+        with: {fetch-depth: 0}
+      - name: Highlight the error and preview the fix
+        id: plan
+        env: {FAILED_SHA: '${{ github.event.workflow_run.head_sha }}'}
+        run: |
+          test "$(git ls-remote origin refs/heads/main | cut -f1)" = "$FAILED_SHA"
+          git show "$FAILED_SHA:app/site.py" > /tmp/original
+          issue=$(python3 agent/repair.py plan /tmp/original /tmp/fixed)
+          echo "::error file=app/site.py::Detected $issue"
+          echo "issue=$issue" >> "$GITHUB_OUTPUT"
+          echo "file=$(base64 -w0 /tmp/fixed)" >> "$GITHUB_OUTPUT"
+          { echo '## Proposed fix'; echo '~~~diff'; diff -u /tmp/original /tmp/fixed || [ "$?" = 1 ]; echo '~~~'; } | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
+          aws-region: us-east-1
+      - name: Analyze on the AI agent EC2
+        env:
+          ISSUE: ${{ steps.plan.outputs.issue }}
+        run: |
+          agent=$(aws cloudformation describe-stacks --stack-name sixf-ai-demo \
+            --query "Stacks[0].Outputs[?OutputKey=='Agent'].OutputValue | [0]" --output text)
+          program=$(base64 -w0 agent/repair.py)
+          command="printf '%s' '$program' | base64 -d | python3 - diagnose '$ISSUE'"
+          bash agent/ssm.sh "$agent" "$command" | tee -a "$GITHUB_STEP_SUMMARY"
+  repair:
+    name: Approval / Fixing the error
+    needs: analyze
+    environment: repair-approval
+    runs-on: ubuntu-latest
+    permissions: {contents: write, actions: write}
+    outputs:
+      recovery: ${{ steps.apply.outputs.recovery }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.workflow_run.head_sha }}
+      - name: Apply approved fix and restart deployment
+        id: apply
+        env:
+          APPROVED_REPAIR: ${{ secrets.APPROVED_REPAIR }}
+          FIXED_FILE: ${{ needs.analyze.outputs.file }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          test "$APPROVED_REPAIR" = enabled
+          test "$(git ls-remote origin refs/heads/main | cut -f1)" = "$(git rev-parse HEAD)"
+          printf '%s' "$FIXED_FILE" | base64 -d > app/site.py
+          git add app/site.py
+          git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
+            commit -m 'Fix demo deployment after approval'
+          git push origin HEAD:refs/heads/main
+          recovery="Recovery $GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          gh workflow run 02-deploy.yml --ref main -f recovery="$recovery"
+          echo "recovery=$recovery" >> "$GITHUB_OUTPUT"
+  verify:
+    name: Verify deployment success
+    needs: repair
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    permissions: {actions: read}
+    env:
+      GH_TOKEN: ${{ github.token }}
+      RECOVERY: ${{ needs.repair.outputs.recovery }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - run: |
+          for attempt in {1..280}; do
+            id=$(gh run list --workflow 02-deploy.yml --event workflow_dispatch --branch main \
+              --json databaseId,displayTitle --jq ".[] | select(.displayTitle == \"$RECOVERY\") | .databaseId")
+            if [[ -n $id ]] && result=$(gh run view "$id" --json status,conclusion) && [[ $(jq -r .status <<< "$result") == completed ]]; then
+              jq -e '.conclusion == "success"' <<< "$result"
+              echo "## Deployment success" >> "$GITHUB_STEP_SUMMARY"
+              echo "[Open deployment and demo URL]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$id)" >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+            sleep 5
+          done
+          echo '::error::Recovery deployment did not complete in time' && exit 1
