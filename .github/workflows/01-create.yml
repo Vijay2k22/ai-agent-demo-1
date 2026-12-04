@@ -1,6 +1,7 @@
 name: 1 - Create AWS
 on: workflow_dispatch
 permissions:
+  contents: read
   id-token: write
   actions: write
 concurrency: sixf-aws
@@ -25,6 +26,11 @@ jobs:
           aws cloudformation deploy --stack-name sixf-ai-demo --template-file stack.yml \
             --capabilities CAPABILITY_IAM --no-fail-on-empty-changeset \
             --parameter-overrides Vpc="$VPC" SubnetA="$SUBNET_A" SubnetB="$SUBNET_B"
+      - name: Install Docker and prepare the Ollama agent
+        run: |
+          agent=$(aws cloudformation describe-stacks --stack-name sixf-ai-demo \
+            --query "Stacks[0].Outputs[?OutputKey=='Agent'].OutputValue | [0]" --output text)
+          bash agent/ssm.sh "$agent" "$(cat agent/install.sh)" 900
       - name: Start first deployment
         env:
           GH_TOKEN: ${{ github.token }}
