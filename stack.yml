@@ -1,0 +1,91 @@
+Parameters:
+  Vpc: {Type: "AWS::EC2::VPC::Id"}
+  SubnetA: {Type: "AWS::EC2::Subnet::Id"}
+  SubnetB: {Type: "AWS::EC2::Subnet::Id"}
+  Ami:
+    Type: "AWS::SSM::Parameter::Value<AWS::EC2::Image::Id>"
+    Default: /aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-x86_64
+Resources:
+  AlbSecurity:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: Public demo HTTP
+      VpcId: !Ref Vpc
+      SecurityGroupIngress: [{IpProtocol: tcp, FromPort: 80, ToPort: 80, CidrIp: 0.0.0.0/0}]
+  WebSecurity:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: HTTP from load balancer only
+      VpcId: !Ref Vpc
+      SecurityGroupIngress: [{IpProtocol: tcp, FromPort: 80, ToPort: 80, SourceSecurityGroupId: !Ref AlbSecurity}]
+  AgentSecurity:
+    Type: AWS::EC2::SecurityGroup
+    Properties: {GroupDescription: Agent outbound only, VpcId: !Ref Vpc}
+  InstanceRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement: [{Effect: Allow, Principal: {Service: ec2.amazonaws.com}, Action: "sts:AssumeRole"}]
+      ManagedPolicyArns: [!Sub "arn:${AWS::Partition}:iam::aws:policy/AmazonSSMManagedInstanceCore"]
+  AgentRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement: [{Effect: Allow, Principal: {Service: ec2.amazonaws.com}, Action: "sts:AssumeRole"}]
+      ManagedPolicyArns: [!Sub "arn:${AWS::Partition}:iam::aws:policy/AmazonSSMManagedInstanceCore"]
+      Policies:
+        - PolicyName: InvokeNovaLite
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action: "bedrock:InvokeModel"
+                Resource: !Sub "arn:${AWS::Partition}:bedrock:${AWS::Region}::foundation-model/amazon.nova-lite-v1:0"
+  WebProfile:
+    Type: AWS::IAM::InstanceProfile
+    Properties: {Roles: [!Ref InstanceRole]}
+  AgentProfile:
+    Type: AWS::IAM::InstanceProfile
+    Properties: {Roles: [!Ref AgentRole]}
+  Settings:
+    Type: AWS::EC2::LaunchTemplate
+    Properties:
+      LaunchTemplateData:
+        ImageId: !Ref Ami
+        InstanceType: t3.micro
+        MetadataOptions: {HttpTokens: required}
+  WebA:
+    Type: AWS::EC2::Instance
+    Properties:
+      LaunchTemplate: {LaunchTemplateId: !Ref Settings, Version: !GetAtt Settings.LatestVersionNumber}
+      IamInstanceProfile: !Ref WebProfile
+      NetworkInterfaces: [{DeviceIndex: "0", AssociatePublicIpAddress: true, SubnetId: !Ref SubnetA, GroupSet: [!Ref WebSecurity]}]
+  WebB:
+    Type: AWS::EC2::Instance
+    Properties:
+      LaunchTemplate: {LaunchTemplateId: !Ref Settings, Version: !GetAtt Settings.LatestVersionNumber}
+      IamInstanceProfile: !Ref WebProfile
+      NetworkInterfaces: [{DeviceIndex: "0", AssociatePublicIpAddress: true, SubnetId: !Ref SubnetB, GroupSet: [!Ref WebSecurity]}]
+  Agent:
+    Type: AWS::EC2::Instance
+    Properties:
+      LaunchTemplate: {LaunchTemplateId: !Ref Settings, Version: !GetAtt Settings.LatestVersionNumber}
+      IamInstanceProfile: !Ref AgentProfile
+      NetworkInterfaces: [{DeviceIndex: "0", AssociatePublicIpAddress: true, SubnetId: !Ref SubnetA, GroupSet: [!Ref AgentSecurity]}]
+  Alb:
+    Type: AWS::ElasticLoadBalancingV2::LoadBalancer
+    Properties: {Subnets: [!Ref SubnetA, !Ref SubnetB], SecurityGroups: [!Ref AlbSecurity]}
+  Targets:
+    Type: AWS::ElasticLoadBalancingV2::TargetGroup
+    Properties: {VpcId: !Ref Vpc, Protocol: HTTP, Port: 80, Targets: [{Id: !Ref WebA}, {Id: !Ref WebB}]}
+  Http:
+    Type: AWS::ElasticLoadBalancingV2::Listener
+    Properties: {LoadBalancerArn: !Ref Alb, Port: 80, Protocol: HTTP, DefaultActions: [{Type: forward, TargetGroupArn: !Ref Targets}]}
+Outputs:
+  WebA: {Value: !Ref WebA}
+  WebB: {Value: !Ref WebB}
+  Agent: {Value: !Ref Agent}
+  Url: {Value: !Sub "http://${Alb.DNSName}"}
+  Targets: {Value: !Ref Targets}
